@@ -14,21 +14,20 @@ import (
 	"strings"
 )
 
-const usage = `pomtree: a Maven project's parent POMs, and where each was found.
+const usage = `pomtree: a Maven project's parents and dependencies, and where each came from.
 
-  pomtree [flags] [pom.xml or directory]
+  pomtree [parents] [flags] [pom.xml or dir]   the parent POMs, and where each was found
+  pomtree deps [flags] [pom.xml or dir]        the resolved dependencies, as a tree
+  pomtree why [flags] TARGET [pom.xml or dir]  where a dependency's version and scope come
+                                               from, every path to it, and what lost; or a
+                                               property's value (TARGET without a colon)
 
-  pomtree                         the chain from ./pom.xml up to its root
-  pomtree -imports                and each POM's imported BOMs
-  pomtree -why spring.version     which POMs set a property, and the value used
-  pomtree -why org.slf4j:slf4j-api
-                                  where a dependency's or plugin's version comes
-                                  from, through imported BOMs too
-
-Parents are looked for as Maven does: relativePath (default ../pom.xml),
-the local repository, then remote ones (settings.xml's mirrors, credentials
-and active profiles' repositories, the POMs' own, central). Versions like
-${revision} take -D and .mvn/maven.config.
+Parents are looked for as Maven does: relativePath (default ../pom.xml), the
+local repository, then remote ones (settings.xml's mirrors, credentials and
+active profiles' repositories, the POMs' own, central). Dependencies resolve as
+Maven 3's do: nearest wins, then first declared; the project's dependency
+management overrides transitive versions and scopes. Profiles activate by JDK,
+OS, -D property, file, or -P.
 
 Flags:
 `
@@ -41,46 +40,87 @@ func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("pomtree", flag.ContinueOnError)
+	cmd := "parents"
+	if len(args) > 0 {
+		switch args[0] {
+		case "parents", "deps", "why":
+			cmd, args = args[0], args[1:]
+		case "help":
+			fmt.Fprint(stdout, usage)
+			return 0
+		}
+	}
+	fs := flag.NewFlagSet("pomtree "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, usage); fs.PrintDefaults() }
 	file := fs.String("f", "", "the POM to start from, a file or a directory (default ./pom.xml)")
 	settingsPath := fs.String("s", "", "Maven's settings.xml (default ~/.m2/settings.xml)")
 	localRepo := fs.String("local-repo", "", "the local repository (default settings.xml's, or ~/.m2/repository)")
 	offline := fs.Bool("o", false, "offline: files and the local repository only")
-	imports := fs.Bool("imports", false, "list each POM's imported BOMs (dependencyManagement, scope import)")
-	why := fs.String("why", "", "a property name, or groupId:artifactId: where its value or version comes from")
-	var repos, defs multi
+	imports := fs.Bool("imports", false, "parents: list each POM's imported BOMs (dependencyManagement, scope import)")
+	why := fs.String("why", "", "parents: a property name, or groupId:artifactId: where its value or version comes from")
+	verbose := fs.Bool("verbose", false, "deps: also show what lost (other versions, duplicates)")
+	flat := fs.Bool("flat", false, "deps: a sorted list, as mvn dependency:list, instead of a tree")
+	scope := fs.String("scope", "", "deps: only what's on this classpath: compile, runtime or test")
+	var repos, defs, profiles multi
 	fs.Var(&repos, "repo", "another remote repository's URL, tried first (repeatable)")
 	fs.Var(&defs, "D", "a property, name=value, as mvn -D (repeatable; -Dname=value works too)")
+	fs.Var(&profiles, "P", "profiles to activate, comma-separated; !id or -id to deactivate (as mvn -P)")
 
-	// Accept mvn's -Dname=value as well as -D name=value.
+	// Accept mvn's -Dname=value and -Pa,b as well as -D name=value.
 	var norm []string
 	for _, a := range args {
-		if strings.HasPrefix(a, "-D") && len(a) > 2 && a != "-D" {
+		switch {
+		case strings.HasPrefix(a, "-D") && len(a) > 2:
 			norm = append(norm, "-D", a[2:])
-		} else {
+		case strings.HasPrefix(a, "-P") && len(a) > 2:
+			norm = append(norm, "-P", a[2:])
+		default:
 			norm = append(norm, a)
 		}
 	}
-	if err := fs.Parse(norm); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
+	// Flags may come after the positional arguments too.
+	var pos []string
+	for {
+		if err := fs.Parse(norm); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return 0
+			}
+			return 2
 		}
-		return 2
+		if fs.NArg() == 0 {
+			break
+		}
+		pos = append(pos, fs.Arg(0))
+		norm = fs.Args()[1:]
+	}
+
+	target := ""
+	if cmd == "why" {
+		if len(pos) == 0 {
+			fmt.Fprintln(stderr, "pomtree why: what? a groupId:artifactId or a property name")
+			return 2
+		}
+		target, pos = pos[0], pos[1:]
 	}
 	start := *file
 	switch {
-	case fs.NArg() > 1:
+	case len(pos) > 1:
 		fmt.Fprintln(stderr, "pomtree: one POM at a time")
 		return 2
-	case fs.NArg() == 1 && start != "":
+	case len(pos) == 1 && start != "":
 		fmt.Fprintln(stderr, "pomtree: give the POM with -f or as an argument, not both")
 		return 2
-	case fs.NArg() == 1:
-		start = fs.Arg(0)
+	case len(pos) == 1:
+		start = pos[0]
 	case start == "":
 		start = "pom.xml"
+	}
+	switch *scope {
+	case "", "compile", "runtime", "test":
+	default:
+		fmt.Fprintln(stderr, "pomtree: -scope is compile, runtime or test")
+		return 2
 	}
 
 	settings, err := loadSettings(*settingsPath)
@@ -94,7 +134,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Mirrors:   settings.Mirrors,
 		Servers:   map[string]Server{},
 		CLI:       map[string]string{},
-		Warn:      func(s string) { fmt.Fprintln(stderr, "pomtree: warning: "+s) },
+		Env:       Env{Profiles: map[string]bool{}},
+	}
+	warned := map[string]bool{}
+	r.Warn = func(s string) {
+		if !warned[s] {
+			warned[s] = true
+			fmt.Fprintln(stderr, "pomtree: warning: "+s)
+		}
 	}
 	for _, s := range settings.Servers {
 		r.Servers[s.ID] = s
@@ -106,6 +153,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		r.Remotes = append(r.Remotes, Repo{fmt.Sprintf("repo-%d", i+1), u})
 	}
 	r.Remotes = append(r.Remotes, settings.ProfileRepos()...)
+	for _, list := range profiles {
+		for _, id := range strings.Split(list, ",") {
+			id = strings.TrimSpace(id)
+			switch {
+			case id == "":
+			case strings.HasPrefix(id, "!") || strings.HasPrefix(id, "-"):
+				r.Env.Profiles[id[1:]] = false
+			default:
+				r.Env.Profiles[strings.TrimPrefix(id, "+")] = true
+			}
+		}
+	}
 
 	// .mvn/maven.config's -D, then the command line's (which win).
 	for k, v := range mavenConfig(start) {
@@ -128,19 +187,41 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "pomtree: %v\n", err)
 		return 1
 	}
-	printChain(stdout, r, ch, *imports)
-	if err != nil {
-		printError(stdout, ch, err)
-		return 1
-	}
-	if *why != "" {
-		fmt.Fprintln(stdout)
-		if g, a, ok := strings.Cut(*why, ":"); ok {
-			return printWhyArtifact(stdout, r, ch, g, a)
+	if cmd == "parents" || err != nil {
+		// Dependencies need every parent; when one is missing, show the
+		// chain and what was tried instead.
+		printChain(stdout, r, ch, *imports)
+		if err != nil {
+			printError(stdout, ch, err)
+			return 1
 		}
-		return printWhyProperty(stdout, r, ch, *why)
+		if *why != "" {
+			fmt.Fprintln(stdout)
+			if g, a, ok := strings.Cut(*why, ":"); ok {
+				return printWhyArtifact(stdout, r, ch, g, a)
+			}
+			return printWhyProperty(stdout, r, ch, *why)
+		}
+		return 0
 	}
-	return 0
+
+	m := r.ModelFor(ch)
+	switch cmd {
+	case "deps":
+		res := r.Resolve(m)
+		if *flat {
+			printFlat(stdout, res, *scope)
+		} else {
+			printDepTree(stdout, res, *scope, *verbose)
+		}
+		return 0
+	default: // why
+		if strings.Count(target, ":") == 0 {
+			return printWhyModelProperty(stdout, m, target)
+		}
+		parts := strings.Split(target, ":")
+		return printWhyDep(stdout, r, ch, m, parts[0], parts[1])
+	}
 }
 
 // mavenConfig is the -D settings in the .mvn/maven.config of the project

@@ -49,8 +49,11 @@ type Resolver struct {
 	CLI       map[string]string // -D and .mvn/maven.config
 	Client    *http.Client
 	Warn      func(string)
+	Env       Env
 
-	cache map[Coord]fetched
+	cache     map[Coord]fetched
+	models    map[Coord]*Model
+	importing map[Coord]bool
 }
 
 type fetched struct {
@@ -265,30 +268,8 @@ func (r *Resolver) fetchUncached(c Coord, pomRepos []Repo) fetched {
 		return f
 	}
 
-	// Maven's order: settings profiles, the POMs' own, then central; one
-	// repository per id, the first wins.
-	var repos []Repo
-	ids := map[string]bool{}
-	for _, list := range [][]Repo{r.Remotes, pomRepos, {central}} {
-		for _, rp := range list {
-			if rp.URL == "" || ids[rp.ID] && rp.ID != "" {
-				continue
-			}
-			ids[rp.ID] = true
-			repos = append(repos, rp)
-		}
-	}
-	tried := map[string]bool{}
-	for _, rp := range repos {
-		base, serverID, label := rp.URL, rp.ID, rp.URL
-		if m := mirrorFor(rp, r.Mirrors); m != nil {
-			base, serverID, label = m.URL, m.ID, m.URL+" (mirror "+m.ID+" of "+rp.ID+")"
-		}
-		base = strings.TrimRight(base, "/")
-		if tried[base] {
-			continue
-		}
-		tried[base] = true
+	for _, rp := range r.remoteRepos(pomRepos) {
+		base, serverID, label := rp.base, rp.serverID, rp.label
 		file := c.ArtifactID + "-" + c.Version + ".pom"
 		if strings.HasSuffix(c.Version, "-SNAPSHOT") {
 			snap, err := r.snapshotName(base, serverID, c)
@@ -312,6 +293,36 @@ func (r *Resolver) fetchUncached(c Coord, pomRepos []Repo) fetched {
 		return fetched{pom: pom, source: u, attempts: f.attempts}
 	}
 	return f
+}
+
+type remote struct{ base, serverID, label string }
+
+// remoteRepos are the repositories to try, in Maven's order (settings
+// profiles', the POMs' own, then central; one per id, the first wins),
+// each through its mirror, once per URL.
+func (r *Resolver) remoteRepos(pomRepos []Repo) []remote {
+	var out []remote
+	ids := map[string]bool{}
+	tried := map[string]bool{}
+	for _, list := range [][]Repo{r.Remotes, pomRepos, {central}} {
+		for _, rp := range list {
+			if rp.URL == "" || ids[rp.ID] && rp.ID != "" {
+				continue
+			}
+			ids[rp.ID] = true
+			x := remote{rp.URL, rp.ID, rp.URL}
+			if m := mirrorFor(rp, r.Mirrors); m != nil {
+				x = remote{m.URL, m.ID, m.URL + " (mirror " + m.ID + " of " + rp.ID + ")"}
+			}
+			x.base = strings.TrimRight(x.base, "/")
+			if tried[x.base] {
+				continue
+			}
+			tried[x.base] = true
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 // snapshotName is a -SNAPSHOT POM's file name in a remote repository,

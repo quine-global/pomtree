@@ -1,9 +1,28 @@
 # pomtree
 
-A Maven project's parent POMs: the chain up to its root, where each one was
-found, and, when one can't be, everywhere it looked. Maven itself has no
-command for the chain, and when a parent won't resolve it stops before
-showing anything ("Non-resolvable parent POM").
+A Maven project's parents and dependencies, and where each one came from.
+
+- `pomtree` (or `pomtree parents`): the parent POMs up to the root, where
+  each was found, and, when one can't be, everywhere it looked. Maven has no
+  command for the chain, and when a parent won't resolve it stops before
+  showing anything ("Non-resolvable parent POM").
+- `pomtree deps`: the resolved dependencies, as `mvn dependency:tree` (the
+  same tree), with why a version or scope isn't the one asked for;
+  `-verbose` shows what lost, `-flat` a list as `mvn dependency:list`,
+  `-scope compile|runtime|test` one classpath.
+- `pomtree why groupId:artifactId`: the version and scope used, where each
+  comes from (the dependency, the project's management and which POM or BOM
+  holds it, or the nearest path), and every path to it, with what lost and
+  why. `pomtree why NAME`: a property's value, from which POM or profile.
+
+```
+$ pomtree why t.w:c
+t.w:c → 1, scope compile
+  version: the nearest one (depth 2) wins; it asks for 1
+  reached by:
+    t.w:a:1 → t.w:c:1  [asks 1, used]
+    t.w:b:1 → t.w:d:1 → t.w:c:2  [asks 2, not used: conflict with 1 (nearer, or declared first)]
+```
 
     $ pomtree
     com.ex:demo:1  pom.xml
@@ -29,14 +48,15 @@ When a parent is missing:
 
     go install github.com/quine-global/pomtree@latest   # or: go build
 
-    pomtree [flags] [pom.xml or directory]
-      -imports          each POM's imported BOMs
+    pomtree [parents|deps|why TARGET] [flags] [pom.xml or directory]
+      -imports          parents: each POM's imported BOMs
       -why NAME         which POMs set a property, and the value used
       -why GROUP:ARTIFACT
                         where a dependency's or plugin's version comes from:
                         the dependency itself, its management up the chain,
                         or an imported BOM (nested ones too)
       -D name=value     a property, as mvn -D (-Dname=value works too)
+      -P a,!b           profiles on or off, as mvn -P
       -o                offline: files and the local repository only
       -s FILE           settings.xml (default ~/.m2/settings.xml)
       -local-repo DIR   the local repository
@@ -55,7 +75,24 @@ Remote `-SNAPSHOT`s go through `maven-metadata.xml`. Parent versions like
 
 It only reads: nothing is written to the local repository.
 
+## How it resolves dependencies
+
+As Maven 3: each POM's effective model first (its parents; its profiles,
+on by `-P`, JDK, OS, `-D` property, file, or `activeByDefault` when no other
+of that POM is; properties; dependencies and their management merged down
+the chain, then imported BOMs in order); then breadth first from the
+project: of several versions of one dependency the nearest wins, then the
+first declared; the project's management overrides transitive versions and
+scopes; dependencies' test, provided and optional dependencies aren't
+followed; exclusions (`*` too) apply below where they're declared; scopes
+derive down the path and widen when a dependency is reached several ways;
+ranges take the highest version available; relocations are followed.
+
+**Checked against Maven:** `go test` compares `deps` with
+`mvn dependency:tree` and `dependency:list` on `testdata/world`, a project
+and repository with each of those cases, four ways (profiles on and off);
+`testdata/world/regen.sh` regenerates it with mvn. A Spring Boot web
+project gave the same tree as well.
+
 Not handled: encrypted passwords (settings-security.xml), parent version
-ranges, and profile activation in POMs (profiles' properties and
-dependencies are ignored). Checked against `mvn help:effective-pom` on a
-Spring Boot project: the same versions.
+ranges, OS-version profile activation, Maven 4's differences.

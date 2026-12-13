@@ -18,11 +18,75 @@ func (c Coord) GA() string { return c.GroupID + ":" + c.ArtifactID }
 
 // Dep is a <dependency>, in <dependencies> or <dependencyManagement>.
 type Dep struct {
+	GroupID    string      `xml:"groupId"`
+	ArtifactID string      `xml:"artifactId"`
+	Version    string      `xml:"version"`
+	Type       string      `xml:"type"`
+	Classifier string      `xml:"classifier"`
+	Scope      string      `xml:"scope"`
+	Optional   string      `xml:"optional"`
+	Exclusions []Exclusion `xml:"exclusions>exclusion"`
+}
+
+// Exclusion is a dependency's <exclusion>; either part may be "*".
+type Exclusion struct {
 	GroupID    string `xml:"groupId"`
 	ArtifactID string `xml:"artifactId"`
-	Version    string `xml:"version"`
-	Type       string `xml:"type"`
-	Scope      string `xml:"scope"`
+}
+
+// Key is how Maven tells dependencies apart: groupId, artifactId, type
+// (default jar) and classifier.
+func (d Dep) Key() string {
+	t := d.Type
+	if t == "" {
+		t = "jar"
+	}
+	return d.GroupID + ":" + d.ArtifactID + ":" + t + ":" + d.Classifier
+}
+
+// Activation is a POM profile's <activation>. All the conditions given must
+// hold (Maven 3.2.2 on).
+type Activation struct {
+	ActiveByDefault string `xml:"activeByDefault"`
+	JDK             string `xml:"jdk"`
+	OS              *struct {
+		Name    string `xml:"name"`
+		Family  string `xml:"family"`
+		Arch    string `xml:"arch"`
+		Version string `xml:"version"`
+	} `xml:"os"`
+	Property *struct {
+		Name  string `xml:"name"`
+		Value string `xml:"value"`
+	} `xml:"property"`
+	File *struct {
+		Exists  string `xml:"exists"`
+		Missing string `xml:"missing"`
+	} `xml:"file"`
+}
+
+// Profile is a POM's <profile>: the parts that change dependencies.
+type POMProfile struct {
+	ID         string      `xml:"id"`
+	Activation *Activation `xml:"activation"`
+	RawProps   propList    `xml:"properties"`
+	DepMgmt    []Dep       `xml:"dependencyManagement>dependencies>dependency"`
+	Deps       []Dep       `xml:"dependencies>dependency"`
+	Repos      []Repo      `xml:"repositories>repository"`
+
+	props map[string]string
+}
+
+type propList struct {
+	Items []property `xml:",any"`
+}
+
+func (l propList) toMap() map[string]string {
+	m := map[string]string{}
+	for _, it := range l.Items {
+		m[it.XMLName.Local] = strings.TrimSpace(it.Value)
+	}
+	return m
 }
 
 // Plugin is a <plugin>, in <plugins> or <pluginManagement>.
@@ -55,19 +119,23 @@ type property struct {
 
 // POM is the part of a pom.xml this tool reads.
 type POM struct {
-	GroupID    string     `xml:"groupId"`
-	ArtifactID string     `xml:"artifactId"`
-	Version    string     `xml:"version"`
-	Packaging  string     `xml:"packaging"`
-	Parent     *ParentRef `xml:"parent"`
-	RawProps   struct {
-		Items []property `xml:",any"`
-	} `xml:"properties"`
-	DepMgmt    []Dep    `xml:"dependencyManagement>dependencies>dependency"`
-	Deps       []Dep    `xml:"dependencies>dependency"`
-	Plugins    []Plugin `xml:"build>plugins>plugin"`
-	PluginMgmt []Plugin `xml:"build>pluginManagement>plugins>plugin"`
-	Repos      []Repo   `xml:"repositories>repository"`
+	GroupID    string       `xml:"groupId"`
+	ArtifactID string       `xml:"artifactId"`
+	Version    string       `xml:"version"`
+	Packaging  string       `xml:"packaging"`
+	Parent     *ParentRef   `xml:"parent"`
+	RawProps   propList     `xml:"properties"`
+	DepMgmt    []Dep        `xml:"dependencyManagement>dependencies>dependency"`
+	Deps       []Dep        `xml:"dependencies>dependency"`
+	Plugins    []Plugin     `xml:"build>plugins>plugin"`
+	PluginMgmt []Plugin     `xml:"build>pluginManagement>plugins>plugin"`
+	Repos      []Repo       `xml:"repositories>repository"`
+	Profiles   []POMProfile `xml:"profiles>profile"`
+	Relocation *struct {
+		GroupID    string `xml:"groupId"`
+		ArtifactID string `xml:"artifactId"`
+		Version    string `xml:"version"`
+	} `xml:"distributionManagement>relocation"`
 
 	props map[string]string
 }
@@ -86,14 +154,35 @@ func parsePOM(data []byte) (*POM, error) {
 		trim(&p.Parent.ArtifactID)
 		trim(&p.Parent.Version)
 	}
-	for _, list := range [][]Dep{p.DepMgmt, p.Deps} {
+	trimDeps := func(list []Dep) {
 		for i := range list {
-			trim(&list[i].GroupID)
-			trim(&list[i].ArtifactID)
-			trim(&list[i].Version)
-			trim(&list[i].Type)
-			trim(&list[i].Scope)
+			d := &list[i]
+			for _, f := range []*string{&d.GroupID, &d.ArtifactID, &d.Version, &d.Type, &d.Classifier, &d.Scope, &d.Optional} {
+				trim(f)
+			}
+			for j := range d.Exclusions {
+				trim(&d.Exclusions[j].GroupID)
+				trim(&d.Exclusions[j].ArtifactID)
+			}
 		}
+	}
+	trimDeps(p.DepMgmt)
+	trimDeps(p.Deps)
+	for i := range p.Profiles {
+		pr := &p.Profiles[i]
+		trim(&pr.ID)
+		trimDeps(pr.DepMgmt)
+		trimDeps(pr.Deps)
+		for j := range pr.Repos {
+			trim(&pr.Repos[j].ID)
+			trim(&pr.Repos[j].URL)
+		}
+		pr.props = pr.RawProps.toMap()
+	}
+	if rl := p.Relocation; rl != nil {
+		trim(&rl.GroupID)
+		trim(&rl.ArtifactID)
+		trim(&rl.Version)
 	}
 	for _, list := range [][]Plugin{p.Plugins, p.PluginMgmt} {
 		for i := range list {
@@ -109,10 +198,7 @@ func parsePOM(data []byte) (*POM, error) {
 		trim(&p.Repos[i].ID)
 		trim(&p.Repos[i].URL)
 	}
-	p.props = map[string]string{}
-	for _, it := range p.RawProps.Items {
-		p.props[it.XMLName.Local] = strings.TrimSpace(it.Value)
-	}
+	p.props = p.RawProps.toMap()
 	if p.ArtifactID == "" {
 		return nil, fmt.Errorf("not a POM: no <artifactId>")
 	}

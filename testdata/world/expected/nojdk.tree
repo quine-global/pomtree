@@ -1,0 +1,26 @@
+t.app:app:jar:1
++- t.w:a:jar:1:compile
+|  +- t.w:c:jar:1:compile
+|  \- t.w:e:jar:1:compile
++- t.w:b:jar:1:compile
+|  \- t.w:d:jar:1:compile
++- t.w:r:jar:1:runtime
+|  \- t.w:rc:jar:1:runtime
++- t.w:tst:jar:1:test
+|  \- t.w:tc:jar:1:test
++- t.w:r2:jar:1:runtime
+|  \- t.w:w:jar:1:compile
++- t.w:k:jar:1:compile
+|  \- t.w:k2:jar:1:compile
++- t.w:usesm:jar:1:compile
+|  +- t.w:m:jar:2:compile
+|  \- t.w:ms:jar:1:runtime
++- t.w:bv:jar:3:compile
++- t.w:ranged:jar:1:compile
+|  \- t.w:v:jar:1.5:compile
++- t.w:nu:jar:1:compile
++- t.w:cl:jar:natives:1:compile
++- t.w:withprof:jar:1:compile
+|  \- t.w:pd:jar:1:compile
++- t.w:bydefault:jar:1:compile
+\- t.w:inh:jar:1:compile
