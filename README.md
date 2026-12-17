@@ -94,5 +94,14 @@ and repository with each of those cases, four ways (profiles on and off);
 `testdata/world/regen.sh` regenerates it with mvn. A Spring Boot web
 project gave the same tree as well.
 
+## The code
+
+What Maven does is in the `maven` package: reading POMs and settings,
+finding parents, the effective model, profile activation, version order and
+ranges, dependency resolution. It does no I/O; it reads through a `Source`
+(POMs, version lists) and an `Env` (`-D`, `-P`, the JDK, the OS). The main
+package is pomtree itself: the command line (`main.go`), this machine's
+disk, repositories and JDK (`host.go`), and what's printed (`output.go`).
+
 Not handled: encrypted passwords (settings-security.xml), parent version
 ranges, OS-version profile activation, Maven 4's differences.

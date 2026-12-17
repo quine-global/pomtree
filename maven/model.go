@@ -1,216 +1,9 @@
-package main
+package maven
 
 import (
-	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
-	"runtime"
 	"strings"
-	"sync"
 )
-
-// Env is what profile activation looks at: the JDK, the OS, -D and -P.
-type Env struct {
-	Profiles map[string]bool // -P: true to activate, false to deactivate
-
-	javaOnce    sync.Once
-	javaVersion string
-}
-
-// JavaVersion is java.version: -Djava.version, else $JAVA_HOME's, else the
-// java on PATH's.
-func (r *Resolver) JavaVersion() string {
-	if v, ok := r.CLI["java.version"]; ok {
-		return v
-	}
-	r.Env.javaOnce.Do(func() {
-		if home := os.Getenv("JAVA_HOME"); home != "" {
-			if data, err := os.ReadFile(filepath.Join(home, "release")); err == nil {
-				if m := regexp.MustCompile(`(?m)^JAVA_VERSION="([^"]+)"`).FindSubmatch(data); m != nil {
-					r.Env.javaVersion = string(m[1])
-					return
-				}
-			}
-		}
-		out, err := exec.Command("java", "-XshowSettings:properties", "-version").CombinedOutput()
-		if err == nil {
-			if m := regexp.MustCompile(`(?m)^\s*java\.version = (\S+)`).FindSubmatch(out); m != nil {
-				r.Env.javaVersion = string(m[1])
-			}
-		}
-		if r.Env.javaVersion == "" {
-			r.warn("couldn't tell the JDK's version (no JAVA_HOME or java): profiles activated by <jdk> are off; set -Djava.version")
-		}
-	})
-	return r.Env.javaVersion
-}
-
-// osInfo is os.name, os.arch and the families, as a JVM here reports them.
-func osInfo() (name, arch string, families []string) {
-	switch runtime.GOOS {
-	case "darwin":
-		name, families = "Mac OS X", []string{"mac", "unix"}
-	case "windows":
-		name, families = "Windows", []string{"windows", "dos"}
-	default:
-		name, families = strings.ToUpper(runtime.GOOS[:1])+runtime.GOOS[1:], []string{"unix"}
-	}
-	switch runtime.GOARCH {
-	case "arm64":
-		arch = "aarch64"
-	case "amd64":
-		arch = "amd64"
-		if runtime.GOOS == "darwin" {
-			arch = "x86_64"
-		}
-	case "386":
-		arch = "x86"
-	default:
-		arch = runtime.GOARCH
-	}
-	return
-}
-
-func negated(s string) (string, bool) {
-	if v, ok := strings.CutPrefix(s, "!"); ok {
-		return v, true
-	}
-	return s, false
-}
-
-// activeProfiles are the profiles of n's POM that are on: -P, else their
-// conditions; activeByDefault ones only when no other of that POM is on.
-func (r *Resolver) activeProfiles(n Node) []POMProfile {
-	var on, byDefault []POMProfile
-	for _, p := range n.POM.Profiles {
-		if want, ok := r.Env.Profiles[p.ID]; ok {
-			if want {
-				on = append(on, p)
-			}
-			continue
-		}
-		a := p.Activation
-		if a == nil {
-			continue
-		}
-		if strings.TrimSpace(a.ActiveByDefault) == "true" {
-			byDefault = append(byDefault, p)
-			continue
-		}
-		if r.conditionsHold(a, n) {
-			on = append(on, p)
-		}
-	}
-	if len(on) == 0 {
-		return byDefault
-	}
-	return on
-}
-
-func (r *Resolver) conditionsHold(a *Activation, n Node) bool {
-	any := false
-	if jdk := strings.TrimSpace(a.JDK); jdk != "" {
-		any = true
-		jv := r.JavaVersion()
-		if jv == "" {
-			return false
-		}
-		var ok bool
-		if isRange(jdk) {
-			rs, err := parseRange(jdk)
-			if err != nil {
-				return false
-			}
-			for _, rr := range rs {
-				ok = ok || rr.contains(jv)
-			}
-		} else {
-			v, neg := negated(jdk)
-			ok = strings.HasPrefix(jv, v) != neg
-		}
-		if !ok {
-			return false
-		}
-	}
-	if o := a.OS; o != nil {
-		any = true
-		name, arch, fams := osInfo()
-		check := func(want, have string) bool {
-			want = strings.TrimSpace(want)
-			if want == "" {
-				return true
-			}
-			v, neg := negated(want)
-			return strings.EqualFold(v, have) != neg
-		}
-		if !check(o.Name, name) || !check(o.Arch, arch) {
-			return false
-		}
-		if f := strings.TrimSpace(o.Family); f != "" {
-			v, neg := negated(f)
-			in := false
-			for _, x := range fams {
-				in = in || strings.EqualFold(x, v)
-			}
-			if in == neg {
-				return false
-			}
-		}
-		if strings.TrimSpace(o.Version) != "" {
-			r.warn("a profile in %s is activated by OS version, which this tool doesn't check: taken as off", n.Coord)
-			return false
-		}
-	}
-	if p := a.Property; p != nil {
-		any = true
-		name, negName := negated(strings.TrimSpace(p.Name))
-		val, has := r.CLI[name]
-		want := strings.TrimSpace(p.Value)
-		var ok bool
-		switch {
-		case want == "":
-			ok = has != negName
-		default:
-			v, negVal := negated(want)
-			ok = has && (val == v) != negVal
-		}
-		if !ok {
-			return false
-		}
-	}
-	if f := a.File; f != nil {
-		any = true
-		if n.File == "" {
-			return false // a POM from a repository has no directory
-		}
-		dir := filepath.Dir(n.File)
-		expand := func(p string) string {
-			p = interpolate(strings.TrimSpace(p), func(k string) (string, bool) {
-				switch k {
-				case "basedir", "project.basedir":
-					return dir, true
-				}
-				return r.CLI[k], r.CLI[k] != ""
-			})
-			if !filepath.IsAbs(p) {
-				p = filepath.Join(dir, p)
-			}
-			return p
-		}
-		if e := strings.TrimSpace(f.Exists); e != "" {
-			if _, err := os.Stat(expand(e)); err != nil {
-				return false
-			}
-		}
-		if m := strings.TrimSpace(f.Missing); m != "" {
-			if _, err := os.Stat(expand(m)); err == nil {
-				return false
-			}
-		}
-	}
-	return any
-}
 
 // Model is a project's effective model: what Maven builds from the chain,
 // its active profiles and its imported BOMs, as far as dependencies go.
@@ -226,13 +19,13 @@ type Model struct {
 	// DepVersionFrom says where each direct dependency\'s version came from.
 	DepVersionFrom map[string]string
 	Repos          []Repo
-	CLI            map[string]string
+	Env            *Env
 }
 
 // Lookup resolves ${...} as Maven does for the project: -D, the project's
 // built-ins, env.*, then its merged properties.
 func (m *Model) Lookup(k string) (string, bool) {
-	if v, ok := m.CLI[k]; ok {
+	if v, ok := m.Env.Props[k]; ok {
 		return v, true
 	}
 	c := m.Coord
@@ -259,33 +52,31 @@ func (m *Model) Lookup(k string) (string, bool) {
 		return abs, true
 	}
 	if name, ok := strings.CutPrefix(k, "env."); ok {
-		return os.LookupEnv(name)
+		return m.Env.getenv(name)
 	}
 	if v, ok := m.Props[k]; ok {
 		return v, true
 	}
 	switch k {
 	case "user.home":
-		h, err := os.UserHomeDir()
-		return h, err == nil
+		return m.Env.Home, m.Env.Home != ""
 	case "os.name":
-		n, _, _ := osInfo()
-		return n, true
+		return m.Env.OS.Name, true
 	case "os.arch":
-		_, a, _ := osInfo()
-		return a, true
+		return m.Env.OS.Arch, true
 	}
 	return "", false
 }
 
-func (m *Model) expand(s string) string { return interpolate(s, m.Lookup) }
+// Expand is s with the project's properties filled in.
+func (m *Model) Expand(s string) string { return interpolate(s, m.Lookup) }
 
 func (m *Model) expandDep(d Dep) Dep {
-	d.GroupID, d.ArtifactID, d.Version = m.expand(d.GroupID), m.expand(d.ArtifactID), m.expand(d.Version)
-	d.Type, d.Classifier, d.Scope, d.Optional = m.expand(d.Type), m.expand(d.Classifier), m.expand(d.Scope), m.expand(d.Optional)
+	d.GroupID, d.ArtifactID, d.Version = m.Expand(d.GroupID), m.Expand(d.ArtifactID), m.Expand(d.Version)
+	d.Type, d.Classifier, d.Scope, d.Optional = m.Expand(d.Type), m.Expand(d.Classifier), m.Expand(d.Scope), m.Expand(d.Optional)
 	ex := make([]Exclusion, len(d.Exclusions))
 	for i, e := range d.Exclusions {
-		ex[i] = Exclusion{m.expand(e.GroupID), m.expand(e.ArtifactID)}
+		ex[i] = Exclusion{m.Expand(e.GroupID), m.Expand(e.ArtifactID)}
 	}
 	d.Exclusions = ex
 	return d
@@ -360,7 +151,7 @@ func withProfile(own, prof []Dep) []Dep {
 
 // ModelFor is the effective model of the chain's first POM.
 func (r *Resolver) ModelFor(ch Chain) *Model {
-	m := &Model{Coord: ch[0].Coord, Chain: ch, Props: map[string]string{}, PropFrom: map[string]Coord{}, MgmtFrom: map[string]string{}, CLI: r.CLI}
+	m := &Model{Coord: ch[0].Coord, Chain: ch, Props: map[string]string{}, PropFrom: map[string]Coord{}, MgmtFrom: map[string]string{}, Env: r.Env}
 	var deps, mgmt []Dep
 	mgmtWhere := map[string]Coord{}
 	// Root first, so each child overrides.
@@ -388,7 +179,7 @@ func (r *Resolver) ModelFor(ch Chain) *Model {
 		m.Repos = append(repos, m.Repos...)
 	}
 	for i := range m.Repos {
-		m.Repos[i].URL = m.expand(m.Repos[i].URL)
+		m.Repos[i].URL = m.Expand(m.Repos[i].URL)
 	}
 
 	// Management: own entries, then each imported BOM's, in order, for keys

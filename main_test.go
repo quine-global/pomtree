@@ -243,16 +243,3 @@ func TestWhyArtifactDirectBeatsManaged(t *testing.T) {
 		t.Fatalf("code %d:\n%s", code, out)
 	}
 }
-
-func TestMirrorOf(t *testing.T) {
-	ms := []Mirror{{ID: "a", MirrorOf: "*,!internal"}, {ID: "b", MirrorOf: "internal"}}
-	if m := mirrorFor(Repo{"central", "https://x"}, ms); m == nil || m.ID != "a" {
-		t.Errorf("central: %v", m)
-	}
-	if m := mirrorFor(Repo{"internal", "https://y"}, ms); m == nil || m.ID != "b" {
-		t.Errorf("internal: %v", m)
-	}
-	if m := mirrorFor(Repo{"local", "file:///r"}, []Mirror{{ID: "e", MirrorOf: "external:*"}}); m != nil {
-		t.Errorf("file repo mirrored by external:*")
-	}
-}

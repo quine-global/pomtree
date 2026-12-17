@@ -1,4 +1,4 @@
-package main
+package maven
 
 import (
 	"fmt"
@@ -235,14 +235,14 @@ func parseVersion(v string) listItem {
 	return build(root)
 }
 
-// compareVersions orders two Maven versions: <0, 0 or >0.
-func compareVersions(a, b string) int {
+// CompareVersions orders two Maven versions: <0, 0 or >0.
+func CompareVersions(a, b string) int {
 	return parseVersion(a).cmp(parseVersion(b))
 }
 
-// isRange is whether a version is a range ([1.0,2.0), (,1.5], [1.2]...)
+// IsRange is whether a version is a range ([1.0,2.0), (,1.5], [1.2]...)
 // rather than a plain (soft) version.
-func isRange(v string) bool { return strings.ContainsAny(v, "[(") }
+func IsRange(v string) bool { return strings.ContainsAny(v, "[(") }
 
 type restriction struct {
 	lower, upper         string
@@ -279,13 +279,13 @@ func parseRange(v string) ([]restriction, error) {
 
 func (r restriction) contains(v string) bool {
 	if r.lower != "" {
-		c := compareVersions(v, r.lower)
+		c := CompareVersions(v, r.lower)
 		if c < 0 || c == 0 && !r.lowerIncl {
 			return false
 		}
 	}
 	if r.upper != "" {
-		c := compareVersions(v, r.upper)
+		c := CompareVersions(v, r.upper)
 		if c > 0 || c == 0 && !r.upperIncl {
 			return false
 		}
@@ -293,8 +293,8 @@ func (r restriction) contains(v string) bool {
 	return true
 }
 
-// highestInRange is the highest of versions a range allows.
-func highestInRange(rng string, versions []string) (string, error) {
+// HighestInRange is the highest of versions a range allows.
+func HighestInRange(rng string, versions []string) (string, error) {
 	rs, err := parseRange(rng)
 	if err != nil {
 		return "", err
@@ -303,7 +303,7 @@ func highestInRange(rng string, versions []string) (string, error) {
 	for _, v := range versions {
 		for _, r := range rs {
 			if r.contains(v) {
-				if best == "" || compareVersions(v, best) > 0 {
+				if best == "" || CompareVersions(v, best) > 0 {
 					best = v
 				}
 				break

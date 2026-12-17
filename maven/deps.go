@@ -1,11 +1,6 @@
-package main
+package maven
 
-import (
-	"encoding/xml"
-	"os"
-	"path/filepath"
-	"strings"
-)
+import "strings"
 
 // DepNode is one dependency in the resolved graph.
 type DepNode struct {
@@ -80,6 +75,18 @@ func excluded(ex []Exclusion, g, a string) bool {
 		}
 	}
 	return false
+}
+
+// OnClasspath is whether a dependency of this scope is on the classpath
+// asked for: compile, runtime, or "" (or test) for every one.
+func OnClasspath(classpath, scope string) bool {
+	switch classpath {
+	case "compile":
+		return scope == "compile" || scope == "provided" || scope == "system"
+	case "runtime":
+		return scope == "compile" || scope == "runtime"
+	}
+	return true
 }
 
 // deriveScope is a transitive dependency's scope from its parent's, as
@@ -294,51 +301,14 @@ func (r *Resolver) depModel(n *DepNode, repos []Repo) (*Model, bool) {
 
 // pinRange turns a version range into the highest version available.
 func (r *Resolver) pinRange(n *DepNode, repos []Repo) {
-	if !isRange(n.Coord.Version) {
+	if !IsRange(n.Coord.Version) {
 		return
 	}
-	vs := r.availableVersions(n.Coord.GroupID, n.Coord.ArtifactID, repos)
-	v, err := highestInRange(n.Coord.Version, vs)
+	vs := r.Src.Versions(n.Coord.GroupID, n.Coord.ArtifactID, repos)
+	v, err := HighestInRange(n.Coord.Version, vs)
 	if err != nil {
 		r.warn("%s:%s: %v", n.Coord.GroupID, n.Coord.ArtifactID, err)
 		return
 	}
 	n.Coord.Version = v
-}
-
-// availableVersions are an artifact's versions, from the local repository's
-// and every remote's maven-metadata.xml.
-func (r *Resolver) availableVersions(g, a string, repos []Repo) []string {
-	var md struct {
-		Versions []string `xml:"versioning>versions>version"`
-	}
-	seen := map[string]bool{}
-	var out []string
-	add := func(data []byte) {
-		md.Versions = nil
-		if xml.Unmarshal(data, &md) == nil {
-			for _, v := range md.Versions {
-				v = strings.TrimSpace(v)
-				if !seen[v] {
-					seen[v] = true
-					out = append(out, v)
-				}
-			}
-		}
-	}
-	dir := filepath.Join(r.LocalRepo, strings.ReplaceAll(g, ".", "/"), a)
-	files, _ := filepath.Glob(filepath.Join(dir, "maven-metadata*.xml"))
-	for _, f := range files {
-		if data, err := os.ReadFile(f); err == nil {
-			add(data)
-		}
-	}
-	if !r.Offline {
-		for _, rp := range r.remoteRepos(repos) {
-			if data, err := r.get(rp.base+"/"+strings.ReplaceAll(g, ".", "/")+"/"+a+"/maven-metadata.xml", rp.serverID); err == nil {
-				add(data)
-			}
-		}
-	}
-	return out
 }

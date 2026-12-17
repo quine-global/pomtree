@@ -1,13 +1,11 @@
-package main
+package maven
 
 import (
 	"encoding/xml"
-	"os"
-	"path/filepath"
 	"strings"
 )
 
-// Settings is the part of Maven's settings.xml this tool reads.
+// Settings is the part of Maven's settings.xml that finding POMs needs.
 type Settings struct {
 	LocalRepository string    `xml:"localRepository"`
 	Offline         bool      `xml:"offline"`
@@ -38,47 +36,39 @@ type Profile struct {
 	Repos           []Repo `xml:"repositories>repository"`
 }
 
-// loadSettings reads path, or ~/.m2/settings.xml when path is "". A missing
-// default file is no settings; a missing named one is an error.
-func loadSettings(path string) (*Settings, error) {
-	explicit := path != ""
-	if !explicit {
-		home, _ := os.UserHomeDir()
-		path = filepath.Join(home, ".m2", "settings.xml")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if !explicit && os.IsNotExist(err) {
-			return &Settings{}, nil
-		}
-		return nil, err
-	}
+// ParseSettings reads a settings.xml, filling in ${env.X} and
+// ${user.home} as Maven does there.
+func ParseSettings(data []byte, env *Env) (*Settings, error) {
 	var s Settings
 	if err := xml.Unmarshal(data, &s); err != nil {
 		return nil, err
 	}
-	s.LocalRepository = expandSettings(strings.TrimSpace(s.LocalRepository))
+	x := func(v string) string { return env.expandSettings(strings.TrimSpace(v)) }
+	s.LocalRepository = x(s.LocalRepository)
 	for i := range s.Mirrors {
 		m := &s.Mirrors[i]
-		m.ID, m.URL, m.MirrorOf = strings.TrimSpace(m.ID), expandSettings(strings.TrimSpace(m.URL)), strings.TrimSpace(m.MirrorOf)
+		m.ID, m.URL, m.MirrorOf = strings.TrimSpace(m.ID), x(m.URL), strings.TrimSpace(m.MirrorOf)
 	}
 	for i := range s.Servers {
 		v := &s.Servers[i]
-		v.ID, v.Username, v.Password = strings.TrimSpace(v.ID), expandSettings(strings.TrimSpace(v.Username)), expandSettings(strings.TrimSpace(v.Password))
+		v.ID, v.Username, v.Password = strings.TrimSpace(v.ID), x(v.Username), x(v.Password)
+	}
+	for i := range s.Profiles {
+		for j := range s.Profiles[i].Repos {
+			rp := &s.Profiles[i].Repos[j]
+			rp.ID, rp.URL = strings.TrimSpace(rp.ID), x(rp.URL)
+		}
 	}
 	return &s, nil
 }
 
-// expandSettings fills in ${env.X} and ${user.home}, as Maven does in
-// settings.xml.
-func expandSettings(s string) string {
+func (e *Env) expandSettings(s string) string {
 	return interpolate(s, func(k string) (string, bool) {
 		if k == "user.home" {
-			h, err := os.UserHomeDir()
-			return h, err == nil
+			return e.Home, e.Home != ""
 		}
 		if name, ok := strings.CutPrefix(k, "env."); ok {
-			return os.LookupEnv(name)
+			return e.getenv(name)
 		}
 		return "", false
 	})
@@ -93,18 +83,16 @@ func (s *Settings) ProfileRepos() []Repo {
 	var out []Repo
 	for _, p := range s.Profiles {
 		if active[strings.TrimSpace(p.ID)] || p.ActiveByDefault {
-			for _, r := range p.Repos {
-				out = append(out, Repo{strings.TrimSpace(r.ID), expandSettings(strings.TrimSpace(r.URL))})
-			}
+			out = append(out, p.Repos...)
 		}
 	}
 	return out
 }
 
-// mirrorFor is the mirror standing in for repo, if any: the first whose
+// MirrorFor is the mirror standing in for repo, if any: the first whose
 // mirrorOf matches (*, external:*, external:http:*, an id, a list of these,
 // and !id to exclude one).
-func mirrorFor(repo Repo, mirrors []Mirror) *Mirror {
+func MirrorFor(repo Repo, mirrors []Mirror) *Mirror {
 	for i, m := range mirrors {
 		matched := false
 		for _, p := range strings.Split(m.MirrorOf, ",") {

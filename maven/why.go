@@ -1,4 +1,4 @@
-package main
+package maven
 
 // Finding is one place a dependency or plugin is declared.
 type Finding struct {
@@ -18,29 +18,29 @@ func (r *Resolver) WhyArtifact(ch Chain, g, a string) (all []Finding, winner *Fi
 	var direct, managed []Finding
 	for _, n := range ch {
 		add := func(kind, v string, into *[]Finding) {
-			f := Finding{Kind: kind, In: n, Raw: v, Version: ch.Expand(v, r.CLI)}
+			f := Finding{Kind: kind, In: n, Raw: v, Version: ch.Expand(v, r.Env)}
 			all = append(all, f)
 			if v != "" {
 				*into = append(*into, f)
 			}
 		}
 		for _, d := range n.POM.Deps {
-			if ch.Expand(d.GroupID, r.CLI) == g && d.ArtifactID == a {
+			if ch.Expand(d.GroupID, r.Env) == g && d.ArtifactID == a {
 				add("dependency", d.Version, &direct)
 			}
 		}
 		for _, p := range n.POM.Plugins {
-			if ch.Expand(p.GroupID, r.CLI) == g && p.ArtifactID == a {
+			if ch.Expand(p.GroupID, r.Env) == g && p.ArtifactID == a {
 				add("plugin", p.Version, &direct)
 			}
 		}
 		for _, d := range n.POM.DepMgmt {
-			if d.Scope != "import" && ch.Expand(d.GroupID, r.CLI) == g && d.ArtifactID == a {
+			if d.Scope != "import" && ch.Expand(d.GroupID, r.Env) == g && d.ArtifactID == a {
 				add("dependencyManagement", d.Version, &managed)
 			}
 		}
 		for _, p := range n.POM.PluginMgmt {
-			if ch.Expand(p.GroupID, r.CLI) == g && p.ArtifactID == a {
+			if ch.Expand(p.GroupID, r.Env) == g && p.ArtifactID == a {
 				add("pluginManagement", p.Version, &managed)
 			}
 		}
@@ -62,7 +62,7 @@ func (r *Resolver) WhyArtifact(ch Chain, g, a string) (all []Finding, winner *Fi
 func (r *Resolver) searchImports(ch Chain, g, a string, via []Coord, seen map[Coord]bool) *Finding {
 	for _, n := range ch {
 		for _, d := range n.POM.Imports() {
-			c := Coord{ch.Expand(d.GroupID, r.CLI), ch.Expand(d.ArtifactID, r.CLI), ch.Expand(d.Version, r.CLI)}
+			c := Coord{ch.Expand(d.GroupID, r.Env), ch.Expand(d.ArtifactID, r.Env), ch.Expand(d.Version, r.Env)}
 			if seen[c] {
 				continue
 			}
@@ -71,7 +71,7 @@ func (r *Resolver) searchImports(ch Chain, g, a string, via []Coord, seen map[Co
 				r.warn("%s imports %s, and that property isn't set: skipped", n.Coord, c)
 				continue
 			}
-			bch, err := r.FromCoord(c, ch.Repos(r.CLI))
+			bch, err := r.FromCoord(c, ch.Repos(r.Env))
 			if err != nil {
 				r.warn("couldn't read all of the imported BOM %s: %v", c, err)
 				if len(bch) == 0 {
@@ -82,8 +82,8 @@ func (r *Resolver) searchImports(ch Chain, g, a string, via []Coord, seen map[Co
 			// The BOM is its own project: its properties, not ours.
 			for _, bn := range bch {
 				for _, bd := range bn.POM.DepMgmt {
-					if bd.Scope != "import" && bd.Version != "" && bch.Expand(bd.GroupID, r.CLI) == g && bd.ArtifactID == a {
-						return &Finding{Kind: "dependencyManagement", In: bn, Raw: bd.Version, Version: bch.Expand(bd.Version, r.CLI), Via: path}
+					if bd.Scope != "import" && bd.Version != "" && bch.Expand(bd.GroupID, r.Env) == g && bd.ArtifactID == a {
+						return &Finding{Kind: "dependencyManagement", In: bn, Raw: bd.Version, Version: bch.Expand(bd.Version, r.Env), Via: path}
 					}
 				}
 			}

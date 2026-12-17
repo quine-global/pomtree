@@ -1,9 +1,8 @@
-package main
+package maven
 
 import (
 	"encoding/xml"
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 )
@@ -140,7 +139,8 @@ type POM struct {
 	props map[string]string
 }
 
-func parsePOM(data []byte) (*POM, error) {
+// ParsePOM reads a pom.xml.
+func ParsePOM(data []byte) (*POM, error) {
 	var p POM
 	if err := xml.Unmarshal(data, &p); err != nil {
 		return nil, fmt.Errorf("not a readable POM: %w", err)
@@ -205,14 +205,6 @@ func parsePOM(data []byte) (*POM, error) {
 	return &p, nil
 }
 
-func readPOM(path string) (*POM, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return parsePOM(data)
-}
-
 // Prop is one of the POM's own <properties>.
 func (p *POM) Prop(k string) (string, bool) {
 	v, ok := p.props[k]
@@ -266,4 +258,5 @@ func interpolate(s string, lookup func(string) (string, bool)) string {
 	return s
 }
 
+// unresolved is whether s still holds a ${...} nothing filled in.
 func unresolved(s string) bool { return strings.Contains(s, "${") }
